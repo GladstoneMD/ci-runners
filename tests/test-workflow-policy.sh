@@ -73,6 +73,10 @@ ARGV.each do |path|
     unless condition.include?("github.ref=='refs/heads/main'") || condition.include?('github.ref=="refs/heads/main"')
       violations << "#{path}: #{name} must fail closed outside main"
     end
+    release_step = (job["steps"] || []).find { |step| step.is_a?(Hash) && step["name"] == "Create release metadata" }
+    unless release_step&.dig("env", "GH_TOKEN") == "${{ github.token }}"
+      violations << "#{path}: #{name} release metadata step must provide GH_TOKEN to GitHub CLI"
+    end
   end
 end
 
