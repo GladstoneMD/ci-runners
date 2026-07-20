@@ -1,0 +1,8 @@
+**
+!images/
+!images/build/
+!images/build/Dockerfile
+!images/build/entrypoint.sh
+!scripts/
+!scripts/verify-runner-capabilities.sh
+!versions.env
