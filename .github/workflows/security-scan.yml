@@ -1,0 +1,76 @@
+name: Security scan
+
+on:
+  schedule:
+    - cron: "17 8 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan build runner image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Load runner distribution version
+        id: versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner_version="$(awk -F= '$1 == "RUNNER_VERSION" {print $2}' versions.env)"
+          runner_sha="$(awk -F= '$1 == "RUNNER_ARCHIVE_SHA256" {print $2}' versions.env)"
+          [[ "$runner_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$runner_sha" =~ ^[a-f0-9]{64}$ ]]
+          echo "runner_version=$runner_version" >> "$GITHUB_OUTPUT"
+          echo "runner_sha=$runner_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Build scan image
+        shell: bash
+        run: |
+          docker build \
+            --file images/build/Dockerfile \
+            --build-arg "RUNNER_VERSION=${{ steps.versions.outputs.runner_version }}" \
+            --build-arg "RUNNER_ARCHIVE_SHA256=${{ steps.versions.outputs.runner_sha }}" \
+            --tag ci-runner-build:security-scan \
+            .
+
+      - name: Block fixable critical vulnerabilities
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: ci-runner-build:security-scan
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Report high vulnerabilities
+        if: always()
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          image-ref: ci-runner-build:security-scan
+          format: table
+          output: trivy-high.txt
+          severity: HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Add high findings to summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -s trivy-high.txt ]; then
+            {
+              echo '### High vulnerability report'
+              echo '```text'
+              cat trivy-high.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
