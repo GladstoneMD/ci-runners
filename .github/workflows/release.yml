@@ -1,0 +1,142 @@
+name: Release runner image
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Calendar version in YYYY.MM.PATCH format
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Release ${{ inputs.version }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: runner-release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE_NAME: ghcr.io/gladstonemd/ci-runner-build
+    steps:
+      - name: Checkout protected source
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - name: Validate release inputs
+        id: release
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]+$ ]]
+          runner_version="$(awk -F= '$1 == "RUNNER_VERSION" {print $2}' versions.env)"
+          runner_sha="$(awk -F= '$1 == "RUNNER_ARCHIVE_SHA256" {print $2}' versions.env)"
+          [[ "$runner_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$runner_sha" =~ ^[a-f0-9]{64}$ ]]
+          {
+            echo "version=$VERSION"
+            echo "runner_version=$runner_version"
+            echo "runner_sha=$runner_sha"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Refuse mutable release overwrite
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          for tag in "$VERSION" "sha-$GITHUB_SHA"; do
+            if docker buildx imagetools inspect "$IMAGE_NAME:$tag" >/dev/null 2>&1; then
+              echo "refusing to overwrite existing image tag: $IMAGE_NAME:$tag" >&2
+              exit 1
+            fi
+          done
+          if gh release view "runner-v$VERSION" >/dev/null 2>&1; then
+            echo "refusing to overwrite existing GitHub release: runner-v$VERSION" >&2
+            exit 1
+          fi
+
+      - name: Generate image metadata
+        id: metadata
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=raw,value=${{ steps.release.outputs.version }}
+            type=raw,value=sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=GladstoneMD CI build runner
+            org.opencontainers.image.description=Generic GitHub Actions build runner
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and publish immutable image
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: images/build/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          build-args: |
+            RUNNER_VERSION=${{ steps.release.outputs.runner_version }}
+            RUNNER_ARCHIVE_SHA256=${{ steps.release.outputs.runner_sha }}
+          sbom: true
+          provenance: false
+
+      - name: Attest published image
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Create release metadata
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          jq -n \
+            --arg image "$IMAGE_NAME" \
+            --arg version "$VERSION" \
+            --arg digest "$DIGEST" \
+            --arg source_commit "$GITHUB_SHA" \
+            '{image:$image,version:$version,digest:$digest,source_commit:$source_commit}' \
+            > release.json
+          gh release create "runner-v$VERSION" \
+            --target "$GITHUB_SHA" \
+            --title "Runner image $VERSION" \
+            --notes "Immutable build runner image: $IMAGE_NAME@$DIGEST" \
+            release.json
+          {
+            echo '### Runner image release'
+            echo
+            echo "- Version: \`$VERSION\`"
+            echo "- Commit: \`$GITHUB_SHA\`"
+            echo "- Digest: \`$DIGEST\`"
+            echo "- Consumer reference: \`$IMAGE_NAME@$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"

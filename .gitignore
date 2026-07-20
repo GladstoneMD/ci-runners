@@ -1,0 +1,4 @@
+.actionlint.yaml.tmp
+coverage/
+test-results/
+*.tmp

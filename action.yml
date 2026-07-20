@@ -1,0 +1,12 @@
+name: Verify runner capabilities
+description: Verify a declared self-hosted runner capability profile
+inputs:
+  profile:
+    description: base, docker, deploy, or local-ollama
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify runner capability contract
+      shell: bash
+      run: bash "${{ github.action_path }}/scripts/verify-runner-capabilities.sh" "${{ inputs.profile }}"

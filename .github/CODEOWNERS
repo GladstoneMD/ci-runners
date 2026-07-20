@@ -1,0 +1,7 @@
+* @arawak
+
+/images/ @arawak
+/scripts/ @arawak
+/action.yml @arawak
+/versions.env @arawak
+/.github/workflows/ @arawak
