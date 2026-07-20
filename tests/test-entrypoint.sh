@@ -37,6 +37,11 @@ run_entrypoint() {
   local state="$1"
   shift
   env \
+    -u RUNNER_REPO_URL \
+    -u RUNNER_NAME \
+    -u RUNNER_LABELS \
+    -u RUNNER_TOKEN \
+    -u RUNNER_TOKEN_FILE \
     RUNNER_ENTRYPOINT_TESTING=1 \
     RUNNER_DIST_DIR="$dist" \
     RUNNER_STATE_DIR="$state" \
